@@ -30,6 +30,17 @@ dependencies {
   implementation("io.fabric8:openshift-client:7.6.1") {
     exclude(group = "org.slf4j")
   }
+
+  testImplementation(kotlin("test"))
+  testImplementation(libs.toolbox.core.api)
+  testImplementation(libs.coroutines.core)
+  testImplementation(platform("org.junit:junit-bom:5.11.4"))
+  testImplementation("org.junit.jupiter:junit-jupiter")
+  testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+  useJUnitPlatform()
 }
 
 // Known issue with kotlin 2.1.0 when using MutableStateFlow, please remove

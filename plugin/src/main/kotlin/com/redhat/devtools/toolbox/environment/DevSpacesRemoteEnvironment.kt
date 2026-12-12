@@ -124,68 +124,70 @@ class DevSpacesRemoteEnvironment(
      * - fetch the SSH credentials from the workspace to pass to Toolbox
      */
     override fun beforeConnection() {
-        logger.info("Running before connection hook for environment: ${initialConfig.id}")
+        // Toolbox invokes this hook outside a coroutine, while the client creation and the
+        // workspace start are suspending: bridge to the coroutine world once, here.
+        runBlocking {
+            logger.info("Running before connection hook for environment: ${initialConfig.id}")
 
-        val namespace = _currentConfig.tags["namespace"]
-            ?: throw IllegalStateException("Namespace not found in environment config")
-        val workspaceName = _currentConfig.name.value
+            val namespace = _currentConfig.tags["namespace"]
+                ?: throw IllegalStateException("Namespace not found in environment config")
+            val workspaceName = _currentConfig.name.value
 
-        val client = clientFactory.create()
-        activeClient = client
+            val client = clientFactory.create()
+            activeClient = client
 
 
-        // Ensure workspace is up and running before establishing port forward
-        val devWorkspaces = DevWorkspaces(client, logger)
-        val workspace = devWorkspaces.get(namespace, workspaceName)
+            // Ensure workspace is up and running before establishing port forward
+            val devWorkspaces = DevWorkspaces(client, logger)
+            val workspace = devWorkspaces.get(namespace, workspaceName)
 
-        if (!workspace.running) {
-            logger.info("Workspace $workspaceName is not running (phase: ${workspace.phase}). Starting...")
+            if (!workspace.running) {
+                logger.info("Workspace $workspaceName is not running (phase: ${workspace.phase}). Starting...")
 
-            val started = runBlocking {
-                devWorkspaces.startAndWait(namespace, workspaceName, timeoutSeconds = 300)
+                val started = devWorkspaces.startAndWait(namespace, workspaceName, timeoutSeconds = 300)
+
+                if (!started) {
+                    throw IllegalStateException("Workspace $workspaceName failed to start within timeout")
+                }
+
+                logger.info("Workspace $workspaceName is now running")
             }
 
-            if (!started) {
-                throw IllegalStateException("Workspace $workspaceName failed to start within timeout")
+
+            // Establish port forwarding
+            val pod = client.pods()
+                .inNamespace(namespace)
+                .withLabel("controller.devfile.io/devworkspace_name", workspaceName)
+                .list()
+                .items
+                .firstOrNull()
+                ?: throw IllegalStateException("No pod found for workspace $workspaceName in namespace $namespace")
+
+            logger.info("Found pod: ${pod.metadata.name} for workspace: $workspaceName")
+
+            val savedPort = PortAllocator.get(initialConfig.id)
+            activePortForward = client.pods()
+                .inNamespace(namespace)
+                .withName(pod.metadata.name)
+                .portForward(_currentConfig.port, savedPort ?: 0)
+
+            if (savedPort == null) {
+                PortAllocator.save(initialConfig.id, activePortForward!!.localPort)
             }
 
-            logger.info("Workspace $workspaceName is now running")
-        }
+            logger.info("Port forward established: localhost:${activePortForward?.localPort} -> pod:${_currentConfig.port}")
 
 
-        // Establish port forwarding
-        val pod = client.pods()
-            .inNamespace(namespace)
-            .withLabel("controller.devfile.io/devworkspace_name", workspaceName)
-            .list()
-            .items
-            .firstOrNull()
-            ?: throw IllegalStateException("No pod found for workspace $workspaceName in namespace $namespace")
+            // Read SSH credentials from container if not cached
+            if (SshCredentialsStore.get(initialConfig.id) == null) {
+                val sshKey = fetchSshKeyFromContainer(client, namespace, pod.metadata.name)
+                val username = readFileInContainer(client, namespace, pod.metadata.name, "/sshd/username").trim()
 
-        logger.info("Found pod: ${pod.metadata.name} for workspace: $workspaceName")
+                if (username.isBlank())
+                    throw IllegalStateException("Failed to fetch SSH user name from container for workspace: $workspaceName")
 
-        val savedPort = PortAllocator.get(initialConfig.id)
-        activePortForward = client.pods()
-            .inNamespace(namespace)
-            .withName(pod.metadata.name)
-            .portForward(_currentConfig.port, savedPort ?: 0)
-
-        if (savedPort == null) {
-            PortAllocator.save(initialConfig.id, activePortForward!!.localPort)
-        }
-
-        logger.info("Port forward established: localhost:${activePortForward?.localPort} -> pod:${_currentConfig.port}")
-
-
-        // Read SSH credentials from container if not cached
-        if (SshCredentialsStore.get(initialConfig.id) == null) {
-            val sshKey = fetchSshKeyFromContainer(client, namespace, pod.metadata.name)
-            val username = readFileInContainer(client, namespace, pod.metadata.name, "/sshd/username").trim()
-
-            if (username.isBlank())
-                throw IllegalStateException("Failed to fetch SSH user name from container for workspace: $workspaceName")
-
-            SshCredentialsStore.save(initialConfig.id, SshCredentialsStore.Credentials(sshKey, username))
+                SshCredentialsStore.save(initialConfig.id, SshCredentialsStore.Credentials(sshKey, username))
+            }
         }
     }
 

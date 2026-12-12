@@ -43,6 +43,8 @@ DataSource → EnvironmentConfig → Repository → RemoteEnvironment → Provid
 
 ## Technical Notes
 
+- Toolbox runs as a GUI app launched by the OS, not by a shell, so it may not see `KUBECONFIG` exported in shell startup files (e.g. `~/.zprofile`). This is mainly a macOS problem (launchd never sources shell files); on Linux the desktop session often imports login-shell vars already. `KubeconfigResolver` (used by `OpenShiftClientFactory`) is a best-effort fallback: when `KUBECONFIG` is missing from the process environment it evaluates it in the user's login shell (interactive shell as fallback) and sets it as the `kubeconfig` system property that Fabric8 reads. The Toolbox plugin API has no equivalent of the IntelliJ Platform's `EnvironmentUtil`.
+
 - The `group` value in `plugin/build.gradle.kts` (`com.redhat.devtools.toolbox`) is the provider ID used in URI handling.
 - Plugin requires Java 21 (configured via `jvmToolchain(21)`).
 - Uses JetBrains Toolbox Plugin API version defined in `gradle/libs.versions.toml`.
